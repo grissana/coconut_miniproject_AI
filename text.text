@@ -1,0 +1,21 @@
+import glob
+import cv2
+from ultralytics import YOLO
+
+model = YOLO("models/best.pt")
+
+# อ่านไฟล์ .jpg ทั้งหมดในโฟลเดอร์ test/
+list_image = glob.glob("test/*.jpg")
+
+for img_path in list_image:
+    results = model(img_path)
+    result_img = results[0].plot()  # วาดผลลัพธ์ลงบนภาพ
+
+    # ปรับขนาดภาพก่อนแสดงผล
+    resized_img = cv2.resize(result_img, (600, 600))
+
+    cv2.imshow("YOLOv8 Detection", resized_img)
+    key = cv2.waitKey(5000)  # แสดงภาพ 5 วินาที หรือจนกดปุ่ม
+    if key & 0xFF == ord('q'):
+        break
+cv2.destroyAllWindows()
