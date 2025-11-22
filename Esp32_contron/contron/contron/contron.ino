@@ -3,10 +3,10 @@
 #include <ArduinoJson.h>
 
 // ---------- WiFi ----------
-const char* ssid = "Grissana";
-const char* password = "00000000";
+const char* ssid = "HIN";
+const char* password = "0994215436";
 
-// ---------- MQTT (NETPIE) ----------
+// ---------- MQTT ----------
 const char* mqtt_server = "broker.netpie.io";
 const int mqtt_port = 1883;
 const char* mqtt_client = "12a2c927-a8a7-4199-a744-2e3136b3b62a";
@@ -21,72 +21,91 @@ PubSubClient client(espClient);
 #define ECHO_PIN 5
 long duration;
 float distance;
-#define DIST_THRESHOLD 20.0  // cm
 
-// ---------- Serial2 to Arduino ----------
+unsigned long lastUltrasonic = 0;
+
+// ปิด Ultrasonic ชั่วคราว 3 วิ
+bool ultrasonicEnabled = true;
+unsigned long ultrasonicDisableTime = 0;
+
+// ---------- Serial2 ----------
 #define ARDUINO_TX 16
 #define ARDUINO_RX 17
 
-// ---------- ตัวแปรสถานะ ----------
-bool mqttReceived = false;  // มีข้อมูลจาก NETPIE
-unsigned long lastUltrasonicTime = 0;
-const unsigned long ultrasonicInterval = 100;
+// ---------- ตัวแปรควบคุม servo ----------
+bool actionRunning = false;
+unsigned long actionStartTime = 0;
+int actionType = 0;
 
-// ---------- MQTT Callback ----------
+// ---------- Callback ----------
 void callback(char* topic, byte* payload, unsigned int length) {
   String msg;
   for (int i = 0; i < length; i++) msg += (char)payload[i];
 
-  Serial.print("📩 "); Serial.print(topic); Serial.print(": "); Serial.println(msg);
+  Serial.println("📩 MQTT: " + msg);
 
-  // ---------- แปลง JSON ----------
   StaticJsonDocument<512> doc;
-  DeserializationError error = deserializeJson(doc, msg);
-  if (error) {
-    Serial.println("❌ JSON Parse Error");
+  if (deserializeJson(doc, msg)) {
+    Serial.println("JSON Error");
     return;
   }
 
-  // ---------- บอกว่ามีข้อมูลจาก NETPIE ----------
-  mqttReceived = true;
+  if (!doc.containsKey("detected")) return;
 
-  // ---------- Object detection จาก NETPIE ----------
-  if (doc.containsKey("detected")) {
-    JsonArray detected = doc["detected"].as<JsonArray>();
-    for (JsonObject objItem : detected) {
-      const char* obj = objItem["object"];
-      if (strcmp(obj, "coco_2.0") == 0) {
-        Serial2.println("SERVO1_90");
-        Serial.println("ส่งคำสั่ง: SERVO1_90");
-        Serial2.println("SERVO2_0");
-        Serial.println("ส่งคำสั่ง: SERVO2_0");
-      } else if (strcmp(obj, "coco_1.5") == 0) {
-        Serial2.println("SERVO2_90");
-        Serial.println("ส่งคำสั่ง: SERVO2_90");
-        Serial2.println("SERVO1_0");
-        Serial.println("ส่งคำสั่ง: SERVO1_0");
-      } else if (strcmp(obj, "coco_1.0") == 0) {
-        Serial2.println("SERVO1_0");
-        Serial.println("ส่งคำสั่ง: SERVO1_0");
-        Serial2.println("SERVO2_0");
-        Serial.println("ส่งคำสั่ง: SERVO2_0");
-      }
+  JsonArray detected = doc["detected"].as<JsonArray>();
+  for (JsonObject obj : detected) {
+    const char* name = obj["object"];
+
+    // -------- coco_2.0 --------
+    if (strcmp(name, "coco_2.0") == 0) {
+      Serial2.println("SERVO1_90");
+      Serial2.println("SERVO2_0");
+      Serial.println("สั่ง: SERVO1_90 + SERVO2_0");
+
+      actionRunning = true;
+      actionStartTime = millis();
+      actionType = 2; // 15 วิ
+    }
+
+    // -------- coco_1.5 --------
+    else if (strcmp(name, "coco_1.5") == 0) {
+      Serial2.println("SERVO2_90");
+      Serial2.println("SERVO1_0");
+      Serial.println("สั่ง: SERVO2_90 + SERVO1_0");
+
+      actionRunning = true;
+      actionStartTime = millis();
+      actionType = 1; // 5 วิ
+    }
+
+    // -------- coco_1.0 --------
+    else if (strcmp(name, "coco_1.0") == 0) {
+      Serial2.println("SERVO1_0");
+      Serial2.println("SERVO2_0");
+      Serial.println("reset SERVO1_0 + SERVO2_0");
     }
   }
+
+  // ---------- ส่ง start ทันทีเมื่อได้รับ MQTT ----------
+  Serial2.println("start");
+  Serial.println("ส่ง start (เมื่อได้รับ MQTT)");
+
+  // ---------- ปิด Ultrasonic 3 วินาที ----------
+  ultrasonicEnabled = false;
+  ultrasonicDisableTime = millis();
 }
 
-// ---------- MQTT Reconnect ----------
+// ---------- MQTT reconnect ----------
 void reconnect() {
   while (!client.connected()) {
-    Serial.print("Connecting to NETPIE...");
+    Serial.print("Connecting...");
     if (client.connect(mqtt_client, mqtt_username, mqtt_password)) {
-      Serial.println("Connected");
+      Serial.println("OK");
       client.subscribe("@msg/update");
     } else {
-      Serial.print("Failed, rc=");
-      Serial.print(client.state());
-      Serial.println(" Try again in 5s");
-      delay(5000);
+      Serial.print("Fail rc=");
+      Serial.println(client.state());
+      delay(3000);
     }
   }
 }
@@ -95,20 +114,16 @@ void reconnect() {
 void setup() {
   Serial.begin(115200);
   Serial2.begin(9600, SERIAL_8N1, ARDUINO_TX, ARDUINO_RX);
-  Serial.println("✅ ESP32 Ready");
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
 
-  // ---------- WiFi ----------
   WiFi.begin(ssid, password);
-  Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
+    delay(300);
     Serial.print(".");
   }
-  Serial.println("\nWiFi connected");
-  Serial.println(WiFi.localIP());
+  Serial.println("\nWiFi OK");
 
   client.setServer(mqtt_server, mqtt_port);
   client.setCallback(callback);
@@ -119,11 +134,31 @@ void loop() {
   if (!client.connected()) reconnect();
   client.loop();
 
-  unsigned long currentMillis = millis();
-  if (currentMillis - lastUltrasonicTime > ultrasonicInterval) {
-    lastUltrasonicTime = currentMillis;
+  unsigned long now = millis();
 
-    // ---------- อ่าน Ultrasonic ----------
+  // ---------- เปิด Ultrasonic หลังครบ 3 วิ ----------
+  if (!ultrasonicEnabled && now - ultrasonicDisableTime >= 5000) {
+    ultrasonicEnabled = true;
+    Serial.println("🔔 Ultrasonic กลับมาทำงาน");
+  }
+
+  // ---------- เช็คเวลาของ servo ----------
+  if (actionRunning) {
+    if (actionType == 1 && now - actionStartTime >= 10000) {
+      Serial2.println("SERVO2_0");
+      Serial.println("ครบ 10 วิ → SERVO2_0");
+      actionRunning = false;
+    } else if (actionType == 2 && now - actionStartTime >= 18000) {
+      Serial2.println("SERVO1_0");
+      Serial.println("ครบ 18 วิ → SERVO1_0");
+      actionRunning = false;
+    }
+  }
+
+  // ---------- Ultrasonic ทำงานเฉพาะเมื่อเปิด ----------
+  if (ultrasonicEnabled && now - lastUltrasonic >= 1000) {
+    lastUltrasonic = now;
+
     digitalWrite(TRIG_PIN, LOW);
     delayMicroseconds(2);
     digitalWrite(TRIG_PIN, HIGH);
@@ -131,22 +166,16 @@ void loop() {
     digitalWrite(TRIG_PIN, LOW);
 
     duration = pulseIn(ECHO_PIN, HIGH);
-    distance = duration * 0.034 / 2;  // cm
-    bool objectDetected = (distance <= DIST_THRESHOLD);
+    distance = duration * 0.034 / 2;
 
-    // ---------- ตัดสินใจส่งคำสั่ง Stepper ----------
-    if (mqttReceived) {
-      Serial2.println("start");
-      Serial.println("ส่งคำสั่ง: start (จาก NETPIE)");
-      
-    } else if (objectDetected) {
+    Serial.print("Distance = ");
+    Serial.println(distance);
+
+    bool objectDetected = (distance >= 3 && distance <= 10);
+
+    if (objectDetected)
       Serial2.println("stop");
-      Serial.println("ส่งคำสั่ง: stop (Ultrasonic detect)");
-    } else {
+    else
       Serial2.println("start");
-      Serial.println("ส่งคำสั่ง: start (ไม่มีวัตถุ)");
-    }
-    delay(1000);
-    mqttReceived = false;  // รีเซ็ต flag
   }
 }
